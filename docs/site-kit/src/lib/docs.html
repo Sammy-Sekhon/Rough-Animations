@@ -369,7 +369,7 @@ s.render("target/out.png")        // then the last frame, from the same stage</c
 s.add(cuboid(90, 90, 90).base_at((0, 0, 0)).fill("mint"));
 s.add(sphere(40).at((100, 20, 70)).fill("rose"));
 s.still_cropped("figure.png", 16)?;               // final frame, trimmed, 16 px of margin</code></pre></div>
-<p>PNG and GIF keep the transparency. <code>.mp4</code> and <code>.webm</code> cannot, and <code>render</code> returns an error saying so rather than filling the page with black. <code>"transparent"</code> and <code>"#rrggbbaa"</code> also work as colours. The ink stays the theme's, so on a dark slide pair it with a dark theme.</p>
+<p>PNG, <code>.mov</code> (ProRes 4444), <code>.webm</code> (VP9), and GIF (1-bit alpha) keep the transparency. <code>.mp4</code> (H.264) cannot, and <code>render</code> returns an error saying so rather than filling the page with black. <code>"transparent"</code> and <code>"#rrggbbaa"</code> also work as colours. The ink stays the theme's, so on a dark slide or video overlay pair it with a dark theme.</p>
 
 <h2 id="web">On the web</h2>
 <p>The same engine compiles to WebAssembly and runs live in the browser. A TypeScript package, <code>rough-figure</code> (in <code>web/</code>), wraps it with typed scene builders, a canvas player, a <code>&lt;rough-figure&gt;</code> element and a React component. Figures can be dragged to turn, hovered, clicked, scrubbed, themed and exported to SVG.</p>

@@ -7,11 +7,13 @@ use std::process::{Command, Stdio};
 /// Output container, normally inferred from the file extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoFormat {
-    /// H.264, yuv420p: plays everywhere.
+    /// H.264, yuv420p: plays everywhere (no alpha).
     Mp4,
-    /// VP9.
+    /// QuickTime ProRes 4444: supports alpha (`yuva444p10le`) for NLE overlays.
+    Mov,
+    /// VP9: supports alpha (`yuva420p`) for web overlays.
     Webm,
-    /// Looping GIF with a generated palette.
+    /// Looping GIF with a generated palette (1-bit transparency).
     Gif,
 }
 
@@ -19,6 +21,7 @@ impl VideoFormat {
     pub fn from_path(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "mp4" => Some(Self::Mp4),
+            "mov" => Some(Self::Mov),
             "webm" => Some(Self::Webm),
             "gif" => Some(Self::Gif),
             _ => None,
@@ -31,6 +34,8 @@ pub struct VideoOptions {
     pub fps: u32,
     /// Quality for mp4/webm: lower is better (x264 default 23; 18 is visually lossless-ish).
     pub crf: u32,
+    /// Preserve the alpha channel in formats that support it (`.mov`, `.webm`, `.gif`).
+    pub alpha: bool,
     /// Override the format; `None` infers it from the output extension.
     pub format: Option<VideoFormat>,
     /// ffmpeg executable name or path.
@@ -42,6 +47,7 @@ impl Default for VideoOptions {
         Self {
             fps: 30,
             crf: 18,
+            alpha: false,
             format: None,
             ffmpeg: "ffmpeg".into(),
         }
@@ -71,7 +77,7 @@ impl VideoEncoder {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!("can't infer video format from {path:?}; use .mp4, .webm or .gif"),
+                    format!("can't infer video format from {path:?}; use .mp4, .mov, .webm or .gif"),
                 )
             })?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -92,14 +98,28 @@ impl VideoEncoder {
                     .args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"])
                     .args(["-movflags", "+faststart"]);
             }
+            VideoFormat::Mov => {
+                let pix_fmt = if opts.alpha { "yuva444p10le" } else { "yuv444p10le" };
+                cmd.args(["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", pix_fmt]);
+            }
             VideoFormat::Webm => {
-                cmd.args(["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-b:v", "0"])
+                cmd.args(["-c:v", "libvpx-vp9"]);
+                if opts.alpha {
+                    cmd.args(["-pix_fmt", "yuva420p", "-auto-alt-ref", "0"]);
+                } else {
+                    cmd.args(["-pix_fmt", "yuv420p"]);
+                }
+                cmd.args(["-b:v", "0"])
                     .args(["-crf", &opts.crf.to_string()])
                     .args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]);
             }
             VideoFormat::Gif => {
-                cmd.args(["-vf", "split[a][b];[a]palettegen[p];[b][p]paletteuse"])
-                    .args(["-loop", "0"]);
+                let vf = if opts.alpha {
+                    "split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse"
+                } else {
+                    "split[a][b];[a]palettegen[p];[b][p]paletteuse"
+                };
+                cmd.args(["-vf", vf]).args(["-loop", "0"]);
             }
         }
         cmd.arg(path)
@@ -184,6 +204,10 @@ mod tests {
             Some(VideoFormat::Mp4)
         );
         assert_eq!(
+            VideoFormat::from_path(Path::new("a.mov")),
+            Some(VideoFormat::Mov)
+        );
+        assert_eq!(
             VideoFormat::from_path(Path::new("a.gif")),
             Some(VideoFormat::Gif)
         );
@@ -191,13 +215,13 @@ mod tests {
             VideoFormat::from_path(Path::new("a.webm")),
             Some(VideoFormat::Webm)
         );
-        assert_eq!(VideoFormat::from_path(Path::new("a.mov")), None);
+        assert_eq!(VideoFormat::from_path(Path::new("a.avi")), None);
         assert_eq!(VideoFormat::from_path(Path::new("noext")), None);
     }
 
     #[test]
     fn unknown_extension_is_an_error() {
-        let e = VideoEncoder::start(Path::new("x.mov"), 4, 4, &VideoOptions::default())
+        let e = VideoEncoder::start(Path::new("x.avi"), 4, 4, &VideoOptions::default())
             .err()
             .unwrap();
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput);

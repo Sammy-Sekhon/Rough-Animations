@@ -389,7 +389,7 @@ fn a_stage_plays_once_and_png_goes_last() {
 fn unsupported_output_extensions_are_rejected_with_the_valid_ones() {
     let mut s = Stage::new(40, 40);
     let err = s.render("nope.avi").unwrap_err().to_string();
-    for ext in [".mp4", ".webm", ".gif", ".png"] {
+    for ext in [".mp4", ".mov", ".webm", ".gif", ".png"] {
         assert!(err.contains(ext), "{err}");
     }
 }

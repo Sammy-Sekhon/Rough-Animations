@@ -104,9 +104,10 @@ impl Stage {
     }
 
     /// No page at all: the picture is drawn on a transparent background, for dropping into
-    /// slides and documents. Keeps the theme's ink, so on a dark slide choose a dark-page theme
-    /// first (`.theme("dark").transparent()`). Filled shapes still hide the lines behind them.
-    /// A PNG or GIF keeps the transparency; `.mp4` and `.webm` cannot, and say so.
+    /// slides, documents, and video overlays. Keeps the theme's ink, so on a dark slide choose a
+    /// dark-page theme first (`.theme("dark").transparent()`). Filled shapes still hide the lines
+    /// behind them. `.png`, `.mov` (ProRes 4444), `.webm` (VP9), and `.gif` (1-bit alpha) keep
+    /// the transparency; `.mp4` (H.264) cannot, and says so.
     pub fn transparent(mut self) -> Self {
         self.background = Color::TRANSPARENT;
         self
@@ -352,7 +353,7 @@ impl Stage {
 
     /// Render to `path`, choosing the output from the extension:
     ///
-    /// - `.mp4`, `.webm`, `.gif`: the whole animation as a video (needs `ffmpeg`).
+    /// - `.mp4`, `.mov`, `.webm`, `.gif`: the whole animation as a video (needs `ffmpeg`).
     /// - `.png`: just the final frame.
     ///
     /// Playback only moves forward, so render the video first and the `.png` after; the
@@ -367,11 +368,11 @@ impl Stage {
         if ext == "png" {
             return self.still(path);
         }
-        if VideoFormat::from_path(path).is_none() {
+        let Some(format) = VideoFormat::from_path(path) else {
             return Err(Error::Invalid(format!(
-                "can't render to {path:?}: use .mp4, .webm, .gif (video) or .png (last frame)"
+                "can't render to {path:?}: use .mp4, .mov, .webm, .gif (video) or .png (last frame)"
             )));
-        }
+        };
         if self.played_to > 0.0 {
             return Err(Error::Invalid(
                 "this Stage has already played, so it can't render a video again: a Stage plays \
@@ -379,13 +380,15 @@ impl Stage {
                     .to_string(),
             ));
         }
-        if self.background.alpha() < 1.0 && matches!(VideoFormat::from_path(path), Some(VideoFormat::Mp4 | VideoFormat::Webm)) {
+        let transparent = self.background.alpha() < 1.0;
+        if transparent && format == VideoFormat::Mp4 {
             return Err(Error::Invalid(format!(
-                "this stage has a transparent background, which {path:?} cannot keep (it would turn black). \
-                 Use .png or .gif, or give the stage a background colour"
+                "this stage has a transparent background, which {path:?} (H.264) cannot keep (it would turn black). \
+                 Use .mov, .webm, .gif or .png, or give the stage a background colour"
             )));
         }
-        let opts = VideoOptions::fps(self.fps);
+        let mut opts = VideoOptions::fps(self.fps);
+        opts.alpha = transparent;
         self.render_video(path, &opts)?;
         Ok(())
     }
@@ -425,7 +428,7 @@ impl Stage {
     }
 
     /// Render the whole script to a video file piped through `ffmpeg`. The format comes from
-    /// the extension: `.mp4`, `.webm` or `.gif`. Returns the number of frames encoded.
+    /// the extension: `.mp4`, `.mov`, `.webm` or `.gif`. Returns the number of frames encoded.
     ///
     /// Needs `ffmpeg` on `PATH` (or set [`VideoOptions::ffmpeg`]).
     pub fn render_video(
@@ -435,10 +438,17 @@ impl Stage {
     ) -> std::io::Result<u32> {
         let mut enc = VideoEncoder::start(path.as_ref(), self.width, self.height, opts)?;
         let n = self.frame_count(opts.fps);
+        let unpremultiply = opts.alpha || self.background.alpha() < 1.0;
+        let mut straight = Vec::new();
         for i in 0..n {
             let pixmap = self.render_frame(i as f32 / opts.fps as f32);
-            // The background is opaque, so premultiplied and straight RGBA are identical.
-            enc.write_frame(pixmap.data())?;
+            if unpremultiply {
+                unpremultiply_rgba(pixmap.data(), &mut straight);
+                enc.write_frame(&straight)?;
+            } else {
+                // The background is opaque, so premultiplied and straight RGBA are identical.
+                enc.write_frame(pixmap.data())?;
+            }
         }
         enc.finish()?;
         Ok(n)
@@ -457,6 +467,24 @@ impl Stage {
                 .map_err(std::io::Error::other)?;
         }
         Ok(n)
+    }
+}
+
+/// Convert `tiny_skia`'s premultiplied RGBA bytes to straight RGBA for `ffmpeg`.
+fn unpremultiply_rgba(premul: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(premul.len());
+    for px in premul.chunks_exact(4) {
+        let a = px[3];
+        if a == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            out.extend_from_slice(px);
+        } else {
+            let a16 = a as u16;
+            let un = |c: u8| ((c as u16 * 255 + a16 / 2) / a16).min(255) as u8;
+            out.extend_from_slice(&[un(px[0]), un(px[1]), un(px[2]), a]);
+        }
     }
 }
 
@@ -1113,19 +1141,36 @@ mod tests {
         let mut s = Stage::new(100, 80).fps(10).transparent();
         let c = s.add(cube(10));
         s.play(create(c).duration(0.2));
-        for ext in ["mp4", "webm"] {
-            let err = s.render(temp(&format!("t.{ext}"))).unwrap_err().to_string();
-            assert!(err.contains("transparent") && err.contains(".png"), "{ext}: {err}");
-        }
-        // A png is fine, and a gif keeps its transparency.
+        let err = s.render(temp("t.mp4")).unwrap_err().to_string();
+        assert!(err.contains("transparent") && err.contains(".png") && err.contains(".mov"), "{err}");
+
+        // PNG, GIF, WebM (VP9), and MOV (ProRes 4444) all keep transparency.
         s.render(temp("t.png")).unwrap();
         if std::process::Command::new("ffmpeg").arg("-version").output().is_ok() {
-            let mut g = Stage::new(100, 80).fps(10).transparent();
-            let c = g.add(cube(10));
-            g.play(create(c).duration(0.2));
-            let gif = temp("t.gif");
-            g.render(&gif).unwrap();
-            assert!(std::fs::metadata(&gif).unwrap().len() > 100);
+            for (ext, extra_args, expected_prefix) in [
+                ("gif", &[][..], None),
+                ("webm", &["-c:v", "libvpx-vp9"][..], Some("yuva420p")),
+                ("mov", &[][..], Some("yuva444p")),
+            ] {
+                let mut g = Stage::new(100, 80).fps(10).transparent();
+                let c = g.add(cube(10));
+                g.play(create(c).duration(0.2));
+                let out = temp(&format!("t.{ext}"));
+                g.render(&out).unwrap();
+                assert!(std::fs::metadata(&out).unwrap().len() > 100);
+                if let Some(expected) = expected_prefix
+                    && let Ok(probe) = std::process::Command::new("ffprobe")
+                        .args(["-v", "error"])
+                        .args(extra_args)
+                        .args(["-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "default=nw=1:nk=1"])
+                        .arg(&out)
+                        .output()
+                    && probe.status.success()
+                {
+                    let pix_fmt = String::from_utf8_lossy(&probe.stdout);
+                    assert!(pix_fmt.trim().starts_with(expected), "{ext}: {pix_fmt}");
+                }
+            }
         }
     }
 
