@@ -360,3 +360,27 @@ Inspired by [manim](https://www.manim.community/) and [rough.js](https://roughjs
 ## License
 
 No license has been chosen for this project yet.
+
+## Studio (native GPU editor)
+
+A GPUI app (Metal on macOS) laid out like Fusion: four workspaces, a ribbon of tools for each, a browser tree on the
+left, a properties panel on the right and a timeline underneath. It reads and writes the same JSON as the browser
+components (`src/spec.rs`), so what you build plays on the web too.
+
+```sh
+cargo run --release --features studio --bin studio -- figure.json [--bench sketch|model|animate|script]
+```
+
+- **Model:** add boxes, cylinders, spheres and text; extrude sketches into solids; union, cut or intersect flat sketches;
+  drag a part to move it along the floor. Drag empty space to orbit (turn and tilt), shift-drag to pan, scroll to zoom,
+  or use the Iso / Top / Front / Side presets. The grid, axes and selection box are drawn by the GPU on top of the picture.
+- **Sketch:** rectangle, circle, n-gon, star and free polygon on the floor plane, with snapping. Finish Sketch returns
+  to Model, where Extrude turns the sketch into a solid (and Edit sketch turns it back).
+- **Animate:** keyframes for position, rotation, scale, opacity and colour, plus draw-in / fade events. Move the
+  playhead, then change a property or drag a part (auto-key). The dope sheet shows every key; click one to edit its time
+  and easing. Keys are compiled into ordinary timeline steps, so the saved file is still a plain figure.
+- **Script:** a Rhai editor (Cmd-Enter runs it). `cuboid`, `rect`, `extrude`, `fill`, `base_at`, `key`, `appear`,
+  `clear`, `add(#{..})` and friends build objects and keyframes; running a script twice gives the same scene.
+- **Files:** Cmd-S save, Cmd-Z / Shift-Cmd-Z undo and redo, Cmd-R reload, Export PNG / MP4 next to the file.
+
+The camera takes a new `tilt` field (degrees above the horizon, default 35.26 = isometric) next to `yaw`.

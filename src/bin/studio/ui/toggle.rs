@@ -1,0 +1,177 @@
+//! Nova-styled controlled Toggle using GPUI Kit.
+
+use std::rc::Rc;
+
+use gpui_kit::base::Toggle as BaseToggle;
+use gpui_kit::{
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Window, prelude::FluentBuilder as _,
+};
+
+use super::theme::{
+    UiTheme,
+    locale::DirectionalStyled as _,
+    primitives::{control, focus},
+};
+
+type ChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Nova toggle surface styles.
+pub enum ToggleVariant {
+    #[default]
+    /// The default Nova presentation.
+    Default,
+    /// Draw a border around the toggle.
+    Outline,
+    /// A toggle on the sidebar: it hovers and presses in the sidebar's own
+    /// colors, so it reads on a sidebar darker or lighter than the page.
+    Sidebar,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Nova toggle dimensions.
+pub enum ToggleSize {
+    /// Compact dimensions.
+    Sm,
+    #[default]
+    /// The default Nova presentation.
+    Default,
+    /// Large dimensions.
+    Lg,
+}
+
+#[derive(IntoElement)]
+/// A controlled button that represents a pressed state.
+pub struct Toggle {
+    style: gpui_kit::StyleRefinement,
+    id: ElementId,
+    pressed: bool,
+    disabled: bool,
+    aria_label: Option<SharedString>,
+    variant: ToggleVariant,
+    size: ToggleSize,
+    children: Vec<AnyElement>,
+    on_change: Option<ChangeHandler>,
+}
+
+impl Toggle {
+    /// Creates a `Toggle` with a stable caller-owned ID.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            style: gpui_kit::StyleRefinement::default(),
+            id: id.into(),
+            pressed: false,
+            disabled: false,
+            aria_label: None,
+            variant: ToggleVariant::Default,
+            size: ToggleSize::Default,
+            children: Vec::new(),
+            on_change: None,
+        }
+    }
+    /// Sets the caller-owned pressed state.
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = pressed;
+        self
+    }
+    /// Disables interaction and applies the disabled appearance.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    /// Sets the accessible name of the control.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+    /// Selects the Nova surface style.
+    pub fn variant(mut self, variant: ToggleVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+    /// Selects the Nova control dimensions.
+    pub fn size(mut self, size: ToggleSize) -> Self {
+        self.size = size;
+        self
+    }
+    /// Reports a requested value change; retain the next value in the owning view.
+    pub fn on_change(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl ParentElement for Toggle {
+    fn extend(&mut self, children: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(children);
+    }
+}
+
+impl RenderOnce for Toggle {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = UiTheme::read(cx).clone();
+        let spacing = theme.spacing.unit;
+        let variant = self.variant;
+        let control = theme.control();
+        let (height, radius) = match self.size {
+            ToggleSize::Sm => (28., theme.radius.md),
+            ToggleSize::Default => (32., theme.radius.lg),
+            ToggleSize::Lg => (36., theme.radius.lg),
+        };
+        let pressed = self.pressed;
+        let disabled = self.disabled;
+        let base = BaseToggle::new(self.id).pressed(pressed).disabled(disabled);
+        let base = base
+            .flex_row_in(UiTheme::read(cx).direction)
+            .items_center()
+            .justify_center()
+            .gap(spacing * 1_f32)
+            .min_w(spacing * (height / 4.))
+            .h(spacing * (height / 4.))
+            .px(spacing * 2.5_f32)
+            .rounded(radius)
+            .map(|base| {
+                control::toggle(
+                    base,
+                    &theme,
+                    pressed,
+                    disabled,
+                    variant == ToggleVariant::Outline,
+                )
+            })
+            .focus_visible({
+                let theme = theme.clone();
+                move |style| focus::ring(style, &theme)
+            })
+            .when(variant == ToggleVariant::Sidebar, |base| {
+                let colors = theme.colors;
+                base.text_color(colors.sidebar_foreground).bg(if pressed {
+                    colors.sidebar_accent
+                } else {
+                    colors.sidebar.opacity(0.)
+                })
+            })
+            .when(!disabled, |base| {
+                let hover = if variant == ToggleVariant::Sidebar {
+                    theme.colors.sidebar_accent
+                } else {
+                    control.hover
+                };
+                base.hover(move |style| style.bg(hover))
+            });
+        let mut toggle = super::theme::apply_style(base, &self.style).children(self.children);
+        if let Some(label) = self.aria_label {
+            toggle = toggle.accessibility_label(label);
+        }
+        if let Some(handler) = self.on_change {
+            toggle = toggle.on_change(move |pressed, _, window, cx| handler(&pressed, window, cx));
+        }
+        toggle
+    }
+}
+
+impl gpui_kit::Styled for Toggle {
+    fn style(&mut self) -> &mut gpui_kit::StyleRefinement {
+        &mut self.style
+    }
+}

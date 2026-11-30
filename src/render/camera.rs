@@ -1,5 +1,8 @@
 use euclid::default::Point2D;
 
+/// The elevation of a true isometric view, `atan(1/sqrt 2)`.
+pub const DEFAULT_ELEVATION: f32 = 0.615_479_7;
+
 /// Isometric camera / projection state.
 #[derive(Clone, Copy, Debug)]
 pub struct IsoCamera {
@@ -9,6 +12,10 @@ pub struct IsoCamera {
     /// Turn of the whole scene about the vertical axis, in radians. 0 is the classic view;
     /// positive turns the scene counter-clockwise as seen from above.
     pub yaw_rad: f32,
+    /// How far the camera looks down on the scene, in radians above the horizon: 0 is a side
+    /// view, π/2 straight down. The default, [`DEFAULT_ELEVATION`], is the classic isometric
+    /// view that the rest of the engine was drawn for.
+    pub elevation_rad: f32,
     /// Pixels per world unit, relative to the default (1.0). Zooming in makes everything
     /// bigger on screen; line widths and text sizes stay the same.
     pub scale: f32,
@@ -25,6 +32,7 @@ impl IsoCamera {
             origin_y,
             angle_rad: 30.0_f32.to_radians(),
             yaw_rad: 0.0,
+            elevation_rad: DEFAULT_ELEVATION,
             scale: 1.0,
             pixel_ratio: 1.0,
         }
@@ -34,9 +42,21 @@ impl IsoCamera {
     pub fn project(&self, x: f32, y: f32, z: f32) -> Point2D<f32> {
         let (s, c) = self.yaw_rad.sin_cos();
         let (x, z) = (x * c + z * s, -x * s + z * c);
+        let (floor, height) = self.axis_scales();
         Point2D::new(
             self.origin_x + (x - z) * self.angle_rad.cos() * self.scale,
-            self.origin_y + ((x + z) * self.angle_rad.sin() - y) * self.scale,
+            self.origin_y + ((x + z) * floor - y * height) * self.scale,
+        )
+    }
+
+    /// Screen pixels per unit along the floor's depth direction, and per unit of height. At the
+    /// default elevation these are `sin(angle)` and 1, the classic isometric look; tilting the
+    /// camera trades one for the other like a real orthographic camera would.
+    fn axis_scales(&self) -> (f32, f32) {
+        let e = self.elevation_rad.clamp(0.05, 1.52);
+        (
+            self.angle_rad.sin() * e.sin() / DEFAULT_ELEVATION.sin(),
+            e.cos() / DEFAULT_ELEVATION.cos(),
         )
     }
 
@@ -44,7 +64,8 @@ impl IsoCamera {
     /// `(1, 1, 1)`. Two points that land on the same pixel differ by a multiple of it.
     pub fn toward_viewer(&self) -> [f32; 3] {
         let (s, c) = self.yaw_rad.sin_cos();
-        [c - s, 1.0, s + c]
+        let (floor, height) = self.axis_scales();
+        [c - s, 2.0 * floor / height, s + c]
     }
 
     /// Whether a surface with outward normal `n` faces the camera.
@@ -57,7 +78,7 @@ impl IsoCamera {
     /// [`project`](Self::project) for the floor plane.
     pub fn unproject_floor(&self, sx: f32, sy: f32) -> (f32, f32, f32) {
         let a = (sx - self.origin_x) / (self.angle_rad.cos() * self.scale); // x - z
-        let b = (sy - self.origin_y) / (self.angle_rad.sin() * self.scale); // x + z
+        let b = (sy - self.origin_y) / (self.axis_scales().0 * self.scale); // x + z
         let (x, z) = ((a + b) / 2.0, (b - a) / 2.0);
         let (s, c) = self.yaw_rad.sin_cos();
         (x * c - z * s, 0.0, x * s + z * c)
@@ -130,6 +151,28 @@ mod tests {
     #[test]
     fn the_viewer_vector_is_one_one_one_at_yaw_zero() {
         assert_eq!(IsoCamera::new(0.0, 0.0).toward_viewer(), [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn default_elevation_is_the_classic_isometric_view() {
+        let cam = IsoCamera::new(0.0, 0.0);
+        let (floor, height) = cam.axis_scales();
+        assert!((floor - 30.0_f32.to_radians().sin()).abs() < 1e-4);
+        assert!((height - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tilting_up_shrinks_height_and_keeps_unproject_exact() {
+        let mut cam = IsoCamera::new(300.0, 200.0);
+        let flat = cam.project(0.0, 100.0, 0.0).y;
+        cam.elevation_rad = 1.2;
+        assert!((cam.project(0.0, 100.0, 0.0).y - 200.0).abs() < (flat - 200.0).abs());
+        for yaw in [0.0, 1.1] {
+            cam.yaw_rad = yaw;
+            let (x, y, z) = cam.unproject_floor(420.0, 350.0);
+            let p = cam.project(x, y, z);
+            assert!((p.x - 420.0).abs() < 1e-2 && (p.y - 350.0).abs() < 1e-2);
+        }
     }
 
     #[test]

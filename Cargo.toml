@@ -11,11 +11,37 @@ crate-type = ["rlib", "cdylib"]
 spec = ["dep:serde", "dep:serde_json"]
 # The WebAssembly entry point used by the TypeScript package in `web/`.
 web = ["spec", "dep:wasm-bindgen"]
+# The native GPU editor/viewer: `cargo run --release --features studio --bin studio [file.json]`.
+studio = [
+    "spec",
+    "dep:gpui",
+    "dep:gpui-kit",
+    "dep:gpui_platform",
+    "dep:gpui-icons",
+    "dep:web-time",
+    "dep:image",
+    "dep:smallvec",
+    "dep:rhai",
+    "serde_json/preserve_order",
+]
+
+[[bin]]
+name = "studio"
+path = "src/bin/studio/main.rs"
+required-features = ["studio"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
+gpui = { package = "gpui-pre", version = "=0.3.12", optional = true }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"], optional = true }
+gpui-icons = { version = "=0.7.0", optional = true }
+gpui-kit = { version = "=0.10.0", default-features = false, features = ["component"], optional = true }
+web-time = { version = "1.1", optional = true }
+image = { version = "0.25", default-features = false, optional = true }
+smallvec = { version = "1", optional = true }
+rhai = { version = "1", optional = true, features = ["serde"] }
 roughr = "0.14"
 rough_tiny_skia = "0.14"
 palette = "0.7"

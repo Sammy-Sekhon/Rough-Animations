@@ -42,6 +42,12 @@ pub struct Spec {
     /// Turn of the scene about the vertical axis, in degrees.
     #[serde(default)]
     pub yaw: Option<f32>,
+    /// Camera elevation in degrees above the horizon (default 35.26, the isometric view).
+    #[serde(default)]
+    pub tilt: Option<f32>,
+    /// Data for editors (the studio keeps keyframes and scripts here). The engine ignores it.
+    #[serde(default)]
+    pub studio: Option<Value>,
     /// A theme name: `light`, `dark`, `chalkboard`, `blueprint`, `sepia` or `terminal`.
     #[serde(default)]
     pub theme: Option<String>,
@@ -238,6 +244,9 @@ impl Spec {
         stage = stage.zoom(self.zoom.unwrap_or(1.0) * ratio);
         if let Some(yaw) = self.yaw {
             stage = stage.yaw(yaw.to_radians());
+        }
+        if let Some(tilt) = self.tilt {
+            stage = stage.elevation(tilt.clamp(3.0, 87.0).to_radians());
         }
         match self.look.as_deref() {
             None | Some("sketch") => {}

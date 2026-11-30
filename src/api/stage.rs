@@ -159,6 +159,23 @@ impl Stage {
         self.scene.camera_mut().yaw_rad = radians;
     }
 
+    /// Look down on the scene from this many radians above the horizon (see
+    /// [`IsoCamera::elevation_rad`]). The default is the classic isometric view.
+    pub fn elevation(mut self, radians: impl Num) -> Self {
+        self.scene.camera_mut().elevation_rad = radians.f32();
+        self
+    }
+
+    /// Change the elevation of an existing stage, e.g. while someone drags to orbit it.
+    pub fn set_elevation(&mut self, radians: f32) {
+        self.scene.camera_mut().elevation_rad = radians;
+    }
+
+    /// The elevation of the camera in radians.
+    pub fn current_elevation(&self) -> f32 {
+        self.scene.camera().elevation_rad
+    }
+
     /// The turn of the scene in radians.
     pub fn current_yaw(&self) -> f32 {
         self.scene.camera().yaw_rad
