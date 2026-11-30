@@ -1,4 +1,5 @@
 use crate::animation::{Animation, Schedule};
+use crate::api::layout::TagAnchor;
 use crate::api::{Error, IntoColor, IntoTheme, Num, Result, Sketch, Theme};
 use crate::render::camera::IsoCamera;
 use crate::render::export::{VideoEncoder, VideoFormat, VideoOptions};
@@ -47,6 +48,7 @@ pub struct Stage {
     played_to: f32,
     /// Objects already brought in by an animation (only the first one hides them).
     introduced: HashSet<Id>,
+    pub(crate) tags: Vec<TagAnchor>,
 }
 
 impl Stage {
@@ -74,6 +76,7 @@ impl Stage {
             cursor: 0.0,
             played_to: -1.0,
             introduced: HashSet::new(),
+            tags: Vec::new(),
         }
     }
 
@@ -157,6 +160,7 @@ impl Stage {
     /// Change the turn of an existing stage, e.g. while someone drags to rotate it.
     pub fn set_yaw(&mut self, radians: f32) {
         self.scene.camera_mut().yaw_rad = radians;
+        self.update_tags();
     }
 
     /// Look down on the scene from this many radians above the horizon (see
@@ -169,6 +173,7 @@ impl Stage {
     /// Change the elevation of an existing stage, e.g. while someone drags to orbit it.
     pub fn set_elevation(&mut self, radians: f32) {
         self.scene.camera_mut().elevation_rad = radians;
+        self.update_tags();
     }
 
     /// The elevation of the camera in radians.
@@ -283,6 +288,7 @@ impl Stage {
         );
         self.script
             .update(&mut self.scene, time.min(self.script.duration()));
+        self.update_tags();
         self.played_to = time;
     }
 
@@ -297,6 +303,7 @@ impl Stage {
     /// partway through `create` is written whole, so export finished frames. With a
     /// transparent background, hidden lines are removed with the theme's page colour.
     pub fn to_svg(&mut self) -> String {
+        self.update_tags();
         let t = self.time();
         let step = self.wobble_fps.map_or(0, |f| (t * f).floor() as u64);
         let transparent = self.background.alpha() == 0.0;
@@ -331,6 +338,7 @@ impl Stage {
     }
 
     fn draw_now(&mut self, time: f32) -> Pixmap {
+        self.update_tags();
         let mut pixmap = Pixmap::new(self.width, self.height).expect("non-zero canvas size");
         pixmap.fill(self.background);
         // Occluding patches must match the page, whatever colour it is.

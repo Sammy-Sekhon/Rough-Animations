@@ -2,7 +2,8 @@
 
 // Stage, look, errors, numbers and colours.
 pub use crate::api::{
-    Error, Group, IntoColor, IntoTag, IntoTheme, Num, Pos, Result, Side, Sketch, Stage, Theme, deg,
+    Error, Group, IntoColor, IntoTag, IntoTheme, Num, Pos, Result, Side, Sketch, Stage, Tag,
+    TagTarget, Theme, deg,
 };
 
 // Shapes: cuboid, cube, cylinder, cone, sphere, circle, ellipse, rect, ngon, star, polygon,

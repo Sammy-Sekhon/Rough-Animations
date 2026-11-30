@@ -2,9 +2,11 @@
 //! script otherwise writes for itself.
 
 use crate::api::shapes::{label, title};
-use crate::api::{Num, Pos, Stage};
+use crate::api::{Group, Num, Pos, Stage};
 use crate::world::arena::Id;
+use crate::world::bounds::Aabb;
 use crate::world::object::{Home, Object};
+use crate::world::scene::Scene;
 
 /// Which side of an object a [`Stage::tag`] goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,28 +25,235 @@ const LIVELY_TITLE_MIN: f32 = 48.0;
 /// Text size of a tag that is given as a plain string.
 const TAG_SIZE: u32 = 28;
 
-/// Something that can be a tag: a string (a small default label) or any text [`Object`] you
-/// styled yourself, e.g. `label("hub").color("rose")`.
-pub trait IntoTag {
-    fn into_tag(self) -> Object;
+/// Configuration for a tag created by [`Stage::tag`]: wraps the label [`Object`] with
+/// anchoring and placement options (`.offset(..)`, `.pinned()`, `.avoid_overlap()`).
+pub struct Tag {
+    object: Object,
+    offset: (f32, f32),
+    pinned: bool,
+    avoid_overlap: bool,
+}
+
+/// Something that can be a tag: a string (a small default label), any text [`Object`] you
+/// styled yourself (e.g. `label("hub").color("rose")`), or a [`Tag`] with `.offset(..)`,
+/// `.pinned()`, or `.avoid_overlap()`.
+pub trait IntoTag: Sized {
+    fn into_tag(self) -> Tag;
+
+    /// Nudge the tag by `(dx, dy)` screen pixels from its default [`Side`] position.
+    fn offset<X: Num, Y: Num>(self, delta: (X, Y)) -> Tag {
+        let mut tag = self.into_tag();
+        tag.offset = (delta.0.f32(), delta.1.f32());
+        tag
+    }
+
+    /// Keep the tag fixed where the object is *now* instead of following it when it moves,
+    /// rotates, or fades.
+    fn pinned(self) -> Tag {
+        let mut tag = self.into_tag();
+        tag.pinned = true;
+        tag
+    }
+
+    /// Nudge the tag outward along its [`Side`] if it would overlap another visible object's
+    /// screen bounding box.
+    fn avoid_overlap(self) -> Tag {
+        let mut tag = self.into_tag();
+        tag.avoid_overlap = true;
+        tag
+    }
 }
 
 impl IntoTag for &str {
-    fn into_tag(self) -> Object {
-        label(self).font_size(TAG_SIZE)
+    fn into_tag(self) -> Tag {
+        label(self).font_size(TAG_SIZE).into_tag()
     }
 }
 
 impl IntoTag for String {
-    fn into_tag(self) -> Object {
+    fn into_tag(self) -> Tag {
         self.as_str().into_tag()
     }
 }
 
 impl IntoTag for Object {
-    fn into_tag(self) -> Object {
+    fn into_tag(self) -> Tag {
+        Tag {
+            object: self,
+            offset: (0.0, 0.0),
+            pinned: false,
+            avoid_overlap: false,
+        }
+    }
+}
+
+impl IntoTag for Tag {
+    fn into_tag(self) -> Tag {
         self
     }
+}
+
+/// Anything that a [`Stage::tag`] can be anchored to: a single [`Id`], a [`Group`], or a slice
+/// of [`Id`]s.
+pub trait TagTarget {
+    fn target_ids(self) -> Vec<Id>;
+}
+
+impl TagTarget for Id {
+    fn target_ids(self) -> Vec<Id> {
+        vec![self]
+    }
+}
+
+impl TagTarget for &Group {
+    fn target_ids(self) -> Vec<Id> {
+        self.ids().to_vec()
+    }
+}
+
+impl TagTarget for Group {
+    fn target_ids(self) -> Vec<Id> {
+        self.ids().to_vec()
+    }
+}
+
+impl TagTarget for &[Id] {
+    fn target_ids(self) -> Vec<Id> {
+        self.to_vec()
+    }
+}
+
+impl TagTarget for &Vec<Id> {
+    fn target_ids(self) -> Vec<Id> {
+        self.clone()
+    }
+}
+
+/// An anchored tag tracked by [`Stage`] so it re-projects and fades with its target every frame.
+pub(crate) struct TagAnchor {
+    tag: Id,
+    targets: Vec<Id>,
+    side: Side,
+    offset: (f32, f32),
+    avoid_overlap: bool,
+    own_opacity: f32,
+    prev_target_opacity: f32,
+    last_written_opacity: Option<f32>,
+}
+
+fn screen_rect_of(scene: &Scene, bounds: &Aabb) -> [f32; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for c in bounds.corners() {
+        let p = scene.camera().project(c.x, c.y, c.z);
+        (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+    }
+    [x0, y0, x1, y1]
+}
+
+fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+fn compute_tag_pixel(
+    scene: &Scene,
+    targets: &[Id],
+    tag_dims: (f32, f32),
+    side: Side,
+    offset: (f32, f32),
+    avoid_overlap: bool,
+    tag_id: Option<Id>,
+) -> Option<(f32, f32)> {
+    let bounds = Aabb::from_points(
+        targets
+            .iter()
+            .filter_map(|&id| scene.get(id))
+            .map(Object::bounds)
+            .flat_map(|b| [b.min, b.max]),
+    )?;
+    let [x0, y0, x1, y1] = screen_rect_of(scene, &bounds);
+    let (w, h) = tag_dims;
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let (mut x, mut y) = match side {
+        Side::Above => (cx, y0 - TAG_GAP - h / 2.0),
+        Side::Below => (cx, y1 + TAG_GAP + h / 2.0),
+        Side::Left => (x0 - TAG_GAP - w / 2.0, cy),
+        Side::Right => (x1 + TAG_GAP + w / 2.0, cy),
+    };
+
+    if avoid_overlap {
+        let obstacles: Vec<[f32; 4]> = scene
+            .objects()
+            .filter(|(id, o)| {
+                Some(*id) != tag_id
+                    && !targets.contains(id)
+                    && o.visible
+                    && o.style.opacity > 0.0
+                    && o.style.reveal > 0.0
+                    && o.geometry.bounds(&o.transform).is_some()
+            })
+            .map(|(_, o)| screen_rect_of(scene, &o.bounds()))
+            .collect();
+
+        for _ in 0..=obstacles.len() {
+            let tag_rect = [x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0];
+            let mut hit = false;
+            match side {
+                Side::Above => {
+                    let mut min_y0 = y;
+                    for ob in &obstacles {
+                        if rects_overlap(tag_rect, *ob) {
+                            min_y0 = min_y0.min(ob[1] - TAG_GAP - h / 2.0);
+                            hit = true;
+                        }
+                    }
+                    if hit {
+                        y = min_y0;
+                    }
+                }
+                Side::Below => {
+                    let mut max_y1 = y;
+                    for ob in &obstacles {
+                        if rects_overlap(tag_rect, *ob) {
+                            max_y1 = max_y1.max(ob[3] + TAG_GAP + h / 2.0);
+                            hit = true;
+                        }
+                    }
+                    if hit {
+                        y = max_y1;
+                    }
+                }
+                Side::Left => {
+                    let mut min_x0 = x;
+                    for ob in &obstacles {
+                        if rects_overlap(tag_rect, *ob) {
+                            min_x0 = min_x0.min(ob[0] - TAG_GAP - w / 2.0);
+                            hit = true;
+                        }
+                    }
+                    if hit {
+                        x = min_x0;
+                    }
+                }
+                Side::Right => {
+                    let mut max_x1 = x;
+                    for ob in &obstacles {
+                        if rects_overlap(tag_rect, *ob) {
+                            max_x1 = max_x1.max(ob[2] + TAG_GAP + w / 2.0);
+                            hit = true;
+                        }
+                    }
+                    if hit {
+                        x = max_x1;
+                    }
+                }
+            }
+            if !hit {
+                break;
+            }
+        }
+    }
+
+    Some((x + offset.0, y + offset.1))
 }
 
 impl Stage {
@@ -64,31 +273,101 @@ impl Stage {
         self.add(object.into().base_at(at))
     }
 
-    /// Add a label next to an existing object, on the given side, spaced to fit the text:
-    /// `s.tag(tower, "compute", Side::Above)`. Pass a styled `label(..)` instead of a string to
-    /// choose its look. It is placed where the object is *now*, so tag after moving things.
-    pub fn tag(&mut self, target: Id, content: impl IntoTag, side: Side) -> Id {
-        let bounds = self
-            .scene
-            .get(target)
-            .expect("tag(): that object is not in the scene")
-            .bounds();
-        // The screen rectangle the object covers.
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for c in bounds.corners() {
-            let (x, y) = self.screen(c);
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    /// Add a label next to an existing object or [`Group`], on the given side, spaced to fit the
+    /// text: `s.tag(tower, "compute", Side::Above)` or `s.tag(&rover, "Terra", Side::Above)`.
+    /// Pass a styled `label(..)` instead of a string to choose its look, and chain `.offset((dx,
+    /// dy))`, `.avoid_overlap()`, or `.pinned()` as needed.
+    ///
+    /// By default the tag is anchored to its target and re-projected every frame so it moves,
+    /// rotates in screen space, and fades with it; `.pinned()` keeps it fixed at placement time.
+    pub fn tag(&mut self, target: impl TagTarget, content: impl IntoTag, side: Side) -> Id {
+        let targets = target.target_ids();
+        assert!(
+            !targets.is_empty() && targets.iter().any(|id| self.scene.get(*id).is_some()),
+            "tag(): that object is not in the scene"
+        );
+        let spec = content.into_tag();
+        let dims = spec.object.dimensions().unwrap_or((0.0, 0.0));
+        let (x, y) = compute_tag_pixel(
+            &self.scene,
+            &targets,
+            dims,
+            side,
+            spec.offset,
+            spec.avoid_overlap,
+            None,
+        )
+        .expect("tag(): target has no bounds in the scene");
+        let own_opacity = spec.object.style.opacity;
+        let tag_id = self.put(spec.object, x, y);
+        if !spec.pinned {
+            let target_opacity = targets
+                .iter()
+                .filter_map(|&id| self.scene.get(id))
+                .map(|o| o.style.opacity)
+                .fold(0.0_f32, f32::max);
+            self.tags.push(TagAnchor {
+                tag: tag_id,
+                targets,
+                side,
+                offset: spec.offset,
+                avoid_overlap: spec.avoid_overlap,
+                own_opacity,
+                prev_target_opacity: target_opacity,
+                last_written_opacity: None,
+            });
+            self.update_tags();
         }
-        let tag = content.into_tag();
-        let (w, h) = tag.dimensions().unwrap_or((0.0, 0.0));
-        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        let (x, y) = match side {
-            Side::Above => (cx, y0 - TAG_GAP - h / 2.0),
-            Side::Below => (cx, y1 + TAG_GAP + h / 2.0),
-            Side::Left => (x0 - TAG_GAP - w / 2.0, cy),
-            Side::Right => (x1 + TAG_GAP + w / 2.0, cy),
-        };
-        self.put(tag, x, y)
+        tag_id
+    }
+
+    /// Re-project anchored tags and sync their opacity with their target.
+    pub(crate) fn update_tags(&mut self) {
+        if self.tags.is_empty() {
+            return;
+        }
+        for i in 0..self.tags.len() {
+            let tag_id = self.tags[i].tag;
+            let Some(dims) = self.scene.get(tag_id).map(|o| o.dimensions().unwrap_or((0.0, 0.0))) else {
+                continue;
+            };
+            let Some((x, y)) = compute_tag_pixel(
+                &self.scene,
+                &self.tags[i].targets,
+                dims,
+                self.tags[i].side,
+                self.tags[i].offset,
+                self.tags[i].avoid_overlap,
+                Some(tag_id),
+            ) else {
+                continue;
+            };
+            let target_opacity = self.tags[i]
+                .targets
+                .iter()
+                .filter_map(|&id| self.scene.get(id))
+                .map(|o| o.style.opacity)
+                .fold(0.0_f32, f32::max);
+
+            let at = self.pixel(x, y);
+            let anchor = &mut self.tags[i];
+            if let Some(tag_obj) = self.scene.get_mut(tag_id) {
+                tag_obj.set_base_at(at);
+                if let Some(written) = anchor.last_written_opacity
+                    && (tag_obj.style.opacity - written).abs() > 1e-5
+                {
+                    anchor.own_opacity = if anchor.prev_target_opacity > 1e-5 {
+                        (tag_obj.style.opacity / anchor.prev_target_opacity).clamp(0.0, 1.0)
+                    } else {
+                        tag_obj.style.opacity
+                    };
+                }
+                let new_opacity = (anchor.own_opacity * target_opacity).clamp(0.0, 1.0);
+                tag_obj.style.opacity = new_opacity;
+                anchor.last_written_opacity = Some(new_opacity);
+                anchor.prev_target_opacity = target_opacity;
+            }
+        }
     }
 
     /// A section header and a one-line caption centred near the top of the canvas, sized to
@@ -290,5 +569,137 @@ mod tests {
         let (_, y1) = s.screen(s.scene.get(ids[0]).unwrap().transform.position);
         let (_, y2) = s.screen(s.scene.get(ids[1]).unwrap().transform.position);
         assert!((y1 - 70.0).abs() < 1.0 && (y2 - 128.0).abs() < 1.0, "{y1} {y2}");
+    }
+
+    #[test]
+    fn anchored_tag_follows_move_rotate_and_fade() {
+        use crate::animation::{fade_in, fade_out, move_by, rotate_by};
+        use crate::api::deg;
+
+        let mut s = stage();
+        let b = s.put(cuboid(80, 60, 40).fill("amber"), 500, 400);
+        let t = s.tag(b, "box", Side::Above);
+        let tag_pos = |s: &Stage| s.screen(s.scene.get(t).unwrap().transform.position);
+        let (_, _, _, _) = rect(&s, b);
+        let initial = tag_pos(&s);
+
+        s.play(move_by(b, (150, 0, 0)).duration(1.0));
+        s.play(rotate_by(b, (0, deg(45), 0)).duration(1.0));
+        s.play(fade_out(b).duration(1.0));
+        s.play(fade_in(b).duration(1.0));
+
+        s.seek(1.0);
+        let (x0, y0, x1, _) = rect(&s, b);
+        let (_, h) = s.scene.get(t).unwrap().dimensions().unwrap();
+        let after_move = tag_pos(&s);
+        assert!(after_move.0 > initial.0 + 50.0, "tag moved with object: {after_move:?} vs {initial:?}");
+        assert!(near(after_move.0, (x0 + x1) / 2.0));
+        assert!(near(after_move.1, y0 - TAG_GAP - h / 2.0));
+
+        s.seek(2.0);
+        let (rx0, ry0, rx1, _) = rect(&s, b);
+        let after_rot = tag_pos(&s);
+        assert!(near(after_rot.0, (rx0 + rx1) / 2.0));
+        assert!(near(after_rot.1, ry0 - TAG_GAP - h / 2.0));
+
+        s.seek(2.5);
+        assert!(s.scene.get(t).unwrap().style.opacity < 0.9);
+        s.seek(3.0);
+        assert!(near(s.scene.get(t).unwrap().style.opacity, 0.0));
+
+        s.seek(4.0);
+        assert!(near(s.scene.get(t).unwrap().style.opacity, 1.0));
+    }
+
+    #[test]
+    fn anchored_tag_follows_group_and_camera() {
+        use crate::api::deg;
+
+        let mut s = stage();
+        let mut rover = Group::new();
+        s.add_to(&mut rover, cuboid(100, 30, 60).base_at((0, 10, 0)));
+        s.add_to(&mut rover, cylinder(12, 10).at((30, 12, 35)).rotated((deg(90), 0, 0)));
+        let t = s.tag(&rover, "Terra", Side::Above);
+        let initial = s.screen(s.scene.get(t).unwrap().transform.position);
+
+        s.play(rover.move_by((180, 0, 0)).duration(1.0));
+        s.play(rover.rotate_by((0, deg(90), 0)).duration(1.0));
+
+        s.seek(1.0);
+        let moved = s.screen(s.scene.get(t).unwrap().transform.position);
+        assert!(moved.0 > initial.0 + 50.0);
+
+        s.seek(2.0);
+        let b = rover.bounds(&s.scene).unwrap();
+        let [x0, y0, x1, _] = screen_rect_of(&s.scene, &b);
+        let (_, h) = s.scene.get(t).unwrap().dimensions().unwrap();
+        let rotated = s.screen(s.scene.get(t).unwrap().transform.position);
+        assert!(near(rotated.0, (x0 + x1) / 2.0));
+        assert!(near(rotated.1, y0 - TAG_GAP - h / 2.0));
+
+        s.set_yaw(deg(30));
+        let b2 = rover.bounds(&s.scene).unwrap();
+        let [cx0, cy0, cx1, _] = screen_rect_of(&s.scene, &b2);
+        let orbited = s.screen(s.scene.get(t).unwrap().transform.position);
+        assert!(near(orbited.0, (cx0 + cx1) / 2.0));
+        assert!(near(orbited.1, cy0 - TAG_GAP - h / 2.0));
+    }
+
+    #[test]
+    fn pinned_tag_stays_fixed_when_target_moves_or_fades() {
+        use crate::animation::{fade_out, move_by};
+
+        let mut s = stage();
+        let b = s.put(cube(50), 500, 400);
+        let t = s.tag(b, "fixed".pinned(), Side::Above);
+        let initial = s.screen(s.scene.get(t).unwrap().transform.position);
+
+        s.play(move_by(b, (150, 0, 0)).duration(1.0));
+        s.play(fade_out(b).duration(1.0));
+        s.seek(2.0);
+
+        let after = s.screen(s.scene.get(t).unwrap().transform.position);
+        assert!(near(after.0, initial.0) && near(after.1, initial.1));
+        assert!(near(s.scene.get(t).unwrap().style.opacity, 1.0));
+    }
+
+    #[test]
+    fn tag_offset_shifts_screen_position_and_follows_motion() {
+        use crate::animation::move_by;
+
+        let mut s = stage();
+        let b = s.put(cube(50), 500, 400);
+        let plain = s.tag(b, "a", Side::Above);
+        let shifted = s.tag(b, "a".offset((25, -15)), Side::Above);
+        let pos = |s: &Stage, id: Id| s.screen(s.scene.get(id).unwrap().transform.position);
+        let (p0, s0) = (pos(&s, plain), pos(&s, shifted));
+        assert!(near(s0.0 - p0.0, 25.0) && near(s0.1 - p0.1, -15.0));
+
+        s.play(move_by(b, (120, 0, 0)).duration(1.0));
+        s.seek(1.0);
+        let (p1, s1) = (pos(&s, plain), pos(&s, shifted));
+        assert!(near(s1.0 - p1.0, 25.0) && near(s1.1 - p1.1, -15.0));
+    }
+
+    #[test]
+    fn avoid_overlap_nudges_tag_clear_of_neighbor_aabb() {
+        let mut s = stage();
+        let target = s.put(cuboid(40, 40, 40).fill("mint"), 640, 450);
+        let [tx0, ty0, tx1, _] = rect_arr(&s, target);
+        // Place a neighbor directly above `target` where `Side::Above` would normally land.
+        let neighbor = s.put(cuboid(80, 60, 40).fill("amber"), 640, ty0 - 20.0);
+        let [_, ny0, _, ny1] = rect_arr(&s, neighbor);
+        assert!(ny1 > ty0 - 60.0);
+
+        let t = s.tag(target, "clear".avoid_overlap(), Side::Above);
+        let (cx, cy) = s.screen(s.scene.get(t).unwrap().transform.position);
+        let (_, h) = s.scene.get(t).unwrap().dimensions().unwrap();
+        assert!(near(cx, (tx0 + tx1) / 2.0));
+        assert!(cy + h / 2.0 < ny0, "tag bottom {} should clear neighbor top {ny0}", cy + h / 2.0);
+    }
+
+    fn rect_arr(s: &Stage, id: Id) -> [f32; 4] {
+        let (x0, y0, x1, y1) = rect(s, id);
+        [x0, y0, x1, y1]
     }
 }

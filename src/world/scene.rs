@@ -161,6 +161,11 @@ impl Scene {
         self.objects.get_mut(id)
     }
 
+    /// Every object with its id.
+    pub fn objects(&self) -> impl Iterator<Item = (Id, &Object)> {
+        self.objects.iter()
+    }
+
     /// Every object, for changing them all at once (e.g. applying a theme).
     pub fn objects_mut(&mut self) -> impl Iterator<Item = &mut Object> {
         self.objects.iter_mut()

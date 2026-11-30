@@ -3,7 +3,7 @@ use crate::planar::Region;
 use crate::primitives::{Geometry, Plane};
 use crate::world::bounds::Aabb;
 use crate::world::style::{Role, Style, ink};
-use crate::world::transform::Transform;
+use crate::world::transform::{Transform, Vec3};
 use roughr::core::FillStyle;
 
 /// Where `Stage::add` puts an object that was never given a position of its own.
@@ -61,12 +61,15 @@ impl Object {
     /// Place the object so its lowest point is at `position`, e.g. to stand a solid on the
     /// floor: `cuboid(80, 110, 80).base_at((50, 20, 50))`. Call after `rotated`/`scaled`.
     pub fn base_at(mut self, position: impl Pos) -> Self {
-        let target = position.pos();
-        self.home = None;
-        self.transform.position = target;
-        let lowest = self.bounds().min.y;
-        self.transform.position.y += target.y - lowest;
+        self.set_base_at(position.pos());
         self
+    }
+
+    pub(crate) fn set_base_at(&mut self, position: Vec3) {
+        self.home = None;
+        self.transform.position = position;
+        let lowest = self.bounds().min.y;
+        self.transform.position.y += position.y - lowest;
     }
 
     /// Euler rotation in radians (X, Y, Z order); use [`deg`](crate::api::num::deg) for degrees.

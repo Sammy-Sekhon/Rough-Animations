@@ -14,7 +14,7 @@ pub mod theme;
 pub use color::IntoColor;
 pub use error::{Error, Result};
 pub use group::Group;
-pub use layout::{IntoTag, Side};
+pub use layout::{IntoTag, Side, Tag, TagTarget};
 pub use num::{Num, Pos, deg};
 pub use shapes::*;
 pub use sketch::Sketch;
