@@ -132,7 +132,7 @@ on `p`** instead. Rotations are radians: `deg(90)`.
 
 Builders: `.at(p)` `.base_at(p)` `.fill(c)` `.stroke(c)` `.color(c)` (fill+stroke) `.opacity(0..1)`
 `.stroke_width(w)` `.rotated(r)` `.scaled(s)` `.layer(n)` `.hidden()`, flat shapes: `.shift(dx,dy)` `.on(plane)`,
-text: `.font_size(n)` `.tracking(em)` (letter spacing, default 0.06) `.animate()` `.steady()` `.handwritten()` (see below). Colours: `"purple"` `"mint"` `"amber"` `"sky"` `"rose"` `"gold"` `"slate"` `"ink"` `"indigo"` `"stone"`
+text: `.font_size(n)` `.tracking(em)` (letter spacing, default 0.06) `.anchor(TextAnchor::Baseline)` / `BaselineLeft` (put the baseline, not the ink centre, at the position, so separate words line up; `Font::default_font().advance_width(word, 0.06)` measures one) `.animate()` `.steady()` `.handwritten()` (see below). Colours: `"purple"` `"mint"` `"amber"` `"sky"` `"rose"` `"gold"` `"slate"` `"ink"` `"indigo"` `"stone"`
 `"red"` `"green"` `"blue"` `"orange"` `"yellow"` `"pink"` `"teal"` `"brown"` `"gray"` `"black"` `"white"`,
 `"#a882ff"`, or `(r, g, b)`. A wrong name panics and lists the valid ones.
 
@@ -153,10 +153,11 @@ Lists of ids: `write_all(&ids)` `create_all(&ids)` (staggered), `clear(&ids)` (e
 widths and text) `.wobble(fps)` (boiling lines) `.sketch(Sketch::clean())`. `s.add(obj) -> Id`, `s.play(anim)`,
 `s.wait(secs)`, `s.render(path)`. **`s.pixel(x, y)`** is the floor point under a screen pixel, so
 `text("Title").at(s.pixel(640, 80))` puts text exactly there (call it after `origin`/`zoom`).
-**For slides and documents:** `Stage::new(..).transparent()` leaves the page see-through (shapes still hide the lines
-behind them), and `s.still_cropped("fig.png", 16)` saves the final frame trimmed to the drawing plus 16 px. PNG and GIF
-keep the transparency; `.mp4` and `.webm` cannot, and return an error instead of turning black. `"transparent"` and
-`"#rrggbbaa"` also work as colours. Ink stays the theme's, so for a dark slide use `.theme("dark").transparent()`.
+**For slides, documents, and video overlays:** `Stage::new(..).transparent()` leaves the page see-through (shapes still hide the lines
+behind them), and `s.still_cropped("fig.png", 16)` saves the final frame trimmed to the drawing plus 16 px. `.png`,
+`.mov` (ProRes 4444), `.webm` (VP9), and `.gif` (1-bit alpha) keep the transparency; `.mp4` (H.264) cannot, and returns
+an error instead of turning black. `"transparent"` and `"#rrggbbaa"` also work as colours. Ink stays the theme's, so
+for a dark slide or overlay use `.theme("dark").transparent()`.
 
 ## Themes
 `Stage::new(w, h).theme("dark")` sets the page colour and the default colours of lines, text, titles and captions
