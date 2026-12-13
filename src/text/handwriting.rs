@@ -29,7 +29,11 @@ pub fn handwrite(run: &GlyphRun, strength: f32) -> GlyphRun {
         .enumerate()
         .map(|(i, g)| warp_glyph(g, i, strength))
         .collect();
-    GlyphRun::centered(glyphs)
+    // Keep the ink centred where it was, so a run anchored on its baseline stays put.
+    let (dx, dy) = run.bounds().map_or((0.0, 0.0), |(lo, hi)| {
+        ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0)
+    });
+    GlyphRun::centered(glyphs).translated(dx, dy)
 }
 
 fn warp_glyph(glyph: &Region, index: usize, strength: f32) -> Region {
@@ -130,6 +134,24 @@ mod tests {
 
     fn run(text: &str) -> GlyphRun {
         Font::default_font().layout(text, Align::Center, 1.0, 0.0)
+    }
+
+    #[test]
+    fn handwriting_keeps_the_ink_where_it_was() {
+        use crate::text::TextAnchor;
+        let typeset = Font::default_font().layout_anchored(
+            "say",
+            Align::Center,
+            1.0,
+            0.0,
+            TextAnchor::BaselineLeft,
+        );
+        let centre = |r: &GlyphRun| {
+            let (lo, hi) = r.bounds().unwrap();
+            [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]
+        };
+        let (a, b) = (centre(&typeset), centre(&handwrite(&typeset, 1.0)));
+        assert!((a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4, "{a:?} vs {b:?}");
     }
 
     #[test]

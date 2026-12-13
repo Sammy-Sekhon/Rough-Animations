@@ -19,6 +19,6 @@ pub use crate::animation::{
 
 // Handles and a few types you name explicitly.
 pub use crate::primitives::Plane;
-pub use crate::text::{Align, Font};
+pub use crate::text::{Align, Font, TextAnchor};
 pub use crate::world::arena::Id;
 pub use crate::world::object::Object;

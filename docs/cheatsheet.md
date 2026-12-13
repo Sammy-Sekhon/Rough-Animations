@@ -33,7 +33,7 @@ on `p`** instead. Rotations are radians: `deg(90)`.
 
 Builders: `.at(p)` `.base_at(p)` `.fill(c)` `.stroke(c)` `.color(c)` (fill+stroke) `.opacity(0..1)`
 `.stroke_width(w)` `.rotated(r)` `.scaled(s)` `.layer(n)` `.hidden()`, flat shapes: `.shift(dx,dy)` `.on(plane)`,
-text: `.font_size(n)` `.tracking(em)` (letter spacing, default 0.06) `.animate()` `.steady()` `.handwritten()` (see below). Colours: `"purple"` `"mint"` `"amber"` `"sky"` `"rose"` `"gold"` `"slate"` `"ink"` `"indigo"` `"stone"`
+text: `.font_size(n)` `.tracking(em)` (letter spacing, default 0.06) `.anchor(TextAnchor::Baseline)` / `BaselineLeft` (put the baseline, not the ink centre, at the position, so separate words line up; `Font::default_font().advance_width(word, 0.06)` measures one) `.animate()` `.steady()` `.handwritten()` (see below). Colours: `"purple"` `"mint"` `"amber"` `"sky"` `"rose"` `"gold"` `"slate"` `"ink"` `"indigo"` `"stone"`
 `"red"` `"green"` `"blue"` `"orange"` `"yellow"` `"pink"` `"teal"` `"brown"` `"gray"` `"black"` `"white"`,
 `"#a882ff"`, or `(r, g, b)`. A wrong name panics and lists the valid ones.
 

@@ -8,7 +8,7 @@ pub mod handwriting;
 pub mod font;
 pub mod tex;
 
-pub use font::{Align, Font, FontError};
+pub use font::{Align, Font, FontError, TextAnchor};
 pub use tex::{TexError, TexOptions};
 
 /// Extra space after each letter, in ems, that [`Text`](crate::primitives::Text) adds by default so
@@ -17,8 +17,9 @@ pub const DEFAULT_TRACKING: f32 = 0.06;
 
 use crate::planar::{Point2, Region};
 
-/// Positioned glyph outlines in "em" units (1.0 is the font size), y up, with the bounding box
-/// centred on the origin.
+/// Positioned glyph outlines in "em" units (1.0 is the font size), y up. Usually the bounding
+/// box is centred on the origin; plain text laid out with a baseline [`TextAnchor`] has its
+/// first baseline on `y = 0` instead.
 #[derive(Clone, Debug, Default)]
 pub struct GlyphRun {
     pub glyphs: Vec<Region>,
@@ -38,6 +39,12 @@ fn union_bounds(glyphs: &[Region]) -> Option<(Point2, Point2)> {
 }
 
 impl GlyphRun {
+    /// Keep `glyphs` where they are (dropping empty ones).
+    pub fn placed(mut glyphs: Vec<Region>) -> Self {
+        glyphs.retain(|g| !g.is_empty());
+        Self { glyphs }
+    }
+
     /// Centre the combined bounding box of `glyphs` on the origin.
     pub fn centered(mut glyphs: Vec<Region>) -> Self {
         glyphs.retain(|g| !g.is_empty());
@@ -48,6 +55,19 @@ impl GlyphRun {
             }
         }
         Self { glyphs }
+    }
+
+    /// Translate every glyph by `(dx, dy)` em.
+    pub(crate) fn translated(mut self, dx: f32, dy: f32) -> Self {
+        for g in &mut self.glyphs {
+            *g = std::mem::take(g).translated(dx, dy);
+        }
+        self
+    }
+
+    /// Combined `(min, max)` corners of the glyphs' ink, in em units relative to the origin.
+    pub fn bounds(&self) -> Option<(Point2, Point2)> {
+        union_bounds(&self.glyphs)
     }
 
     pub fn is_empty(&self) -> bool {

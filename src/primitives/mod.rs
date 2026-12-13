@@ -248,6 +248,10 @@ pub trait Geometry {
     /// Change the letter spacing of plain text, in ems. Ignored by anything else.
     fn set_tracking(&mut self, _tracking: f32) {}
 
+    /// Change which point of plain text sits at the object's position. Ignored by anything
+    /// else.
+    fn set_text_anchor(&mut self, _anchor: crate::text::TextAnchor) {}
+
     /// Make text (and LaTeX) look handwritten, `strength` times the normal amount (0 = off).
     /// Ignored by anything that isn't text.
     fn set_handwritten(&mut self, _strength: f32) {}

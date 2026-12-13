@@ -4,7 +4,7 @@ use crate::planar::Region;
 use crate::primitives::flat::Plane;
 use crate::primitives::{DrawCtx, Geometry};
 use crate::text::handwriting::{PEN_WIDTH, handwrite};
-use crate::text::{Align, DEFAULT_TRACKING, Font, GlyphRun, TexError, TexOptions, tex};
+use crate::text::{Align, DEFAULT_TRACKING, Font, GlyphRun, TexError, TexOptions, TextAnchor, tex};
 use crate::world::bounds::Aabb;
 use crate::world::style::Style;
 use crate::world::transform::Transform;
@@ -29,6 +29,19 @@ struct TextSource {
     align: Align,
     line_spacing: f32,
     tracking: f32,
+    anchor: TextAnchor,
+}
+
+impl TextSource {
+    fn layout(&self) -> GlyphRun {
+        self.font.layout_anchored(
+            &self.text,
+            self.align,
+            self.line_spacing,
+            self.tracking,
+            self.anchor,
+        )
+    }
 }
 
 /// Text and formulas share this: a run of glyph outlines, a size and a placement.
@@ -57,9 +70,10 @@ impl Label {
             align,
             line_spacing,
             tracking: DEFAULT_TRACKING,
+            anchor: TextAnchor::default(),
         };
         Self {
-            run: source.font.layout(text, align, line_spacing, DEFAULT_TRACKING),
+            run: source.layout(),
             size: 24.0,
             placement: Placement::default(),
             lively: false,
@@ -82,7 +96,20 @@ impl Label {
     fn set_tracking(&mut self, tracking: f32) {
         if let Some(src) = &mut self.source {
             src.tracking = tracking;
-            self.run = src.font.layout(&src.text, src.align, src.line_spacing, tracking);
+            self.relayout();
+        }
+    }
+
+    fn set_anchor(&mut self, anchor: TextAnchor) {
+        if let Some(src) = &mut self.source {
+            src.anchor = anchor;
+            self.relayout();
+        }
+    }
+
+    fn relayout(&mut self) {
+        if let Some(src) = &self.source {
+            self.run = src.layout();
             // New layout, so the handwriting has to be redone for it.
             self.set_handwritten(self.hand);
         }
@@ -176,11 +203,13 @@ impl Label {
             // Billboards are drawn in the front layer, so only their anchor matters.
             Placement::Billboard => None,
             Placement::On(plane) => {
-                let (w, h) = self.run().size();
-                let (hw, hh) = (w * self.size / 2.0, h * self.size / 2.0);
+                // The ink isn't always centred on the origin (baseline anchors), so use its
+                // actual corners.
+                let (lo, hi) = self.run().bounds().unwrap_or(([0.0, 0.0], [0.0, 0.0]));
+                let s = self.size;
                 Aabb::from_points(
-                    [[-hw, -hh], [hw, -hh], [-hw, hh], [hw, hh]]
-                        .map(|c| t.apply(plane.to_3d(c))),
+                    [[lo[0], lo[1]], [hi[0], lo[1]], [lo[0], hi[1]], [hi[0], hi[1]]]
+                        .map(|[u, v]| t.apply(plane.to_3d([u * s, v * s]))),
                 )
             }
         }
@@ -271,6 +300,9 @@ macro_rules! label_geometry {
             fn set_tracking(&mut self, tracking: f32) {
                 self.0.set_tracking(tracking);
             }
+            fn set_text_anchor(&mut self, anchor: TextAnchor) {
+                self.0.set_anchor(anchor);
+            }
             fn set_lively(&mut self, lively: bool) {
                 self.0.lively = lively;
             }
@@ -319,6 +351,13 @@ impl Text {
     /// Extra space after each letter, in ems (default 0.06; 0 is the font's own spacing).
     pub fn tracking(mut self, tracking: f32) -> Self {
         self.0.set_tracking(tracking);
+        self
+    }
+
+    /// Which point of the text sits at its position (default: the centre of its ink). See
+    /// [`TextAnchor`].
+    pub fn anchor(mut self, anchor: TextAnchor) -> Self {
+        self.0.set_anchor(anchor);
         self
     }
 
@@ -664,6 +703,27 @@ mod tests {
         later.add(cube(1).at((500, 500, 500)).hidden());
         later.add(text("Hand").font_size(70).handwritten().at((0, 0, 0)));
         assert_eq!(pixels_at(&hand, 0), pixels_at(&later, 0));
+    }
+
+    #[test]
+    fn anchor_reaches_text_survives_tracking_and_is_harmless_elsewhere() {
+        let feet = |t: Text| t.glyphs()[0].bounds().unwrap().0[1];
+        // "s" sits on the baseline, so with a baseline anchor its bottom is at y = 0.
+        let on_line = Text::new("say").anchor(TextAnchor::Baseline);
+        assert!(feet(on_line.clone()).abs() < 0.03);
+        let centred = feet(Text::new("say"));
+        assert!(
+            centred.abs() > 0.05,
+            "the default still centres the ink ({centred})"
+        );
+        // Changing the tracking lays the text out again, keeping the anchor.
+        assert!(feet(on_line.tracking(0.3)).abs() < 0.03);
+        // Through the Object builder, and on things it doesn't apply to.
+        let _ = text("say")
+            .anchor(TextAnchor::BaselineLeft)
+            .handwritten()
+            .at((0, 0, 0));
+        let _ = cube(10).anchor(TextAnchor::Baseline);
     }
 
     #[test]

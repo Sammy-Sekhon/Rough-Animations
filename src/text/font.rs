@@ -29,6 +29,24 @@ pub enum Align {
     Right,
 }
 
+/// Which point of a block of plain text sits at the object's position.
+///
+/// The default, [`Center`](TextAnchor::Center), centres the glyphs' ink, which is what you want
+/// for a single label. When several text objects should read as one line (a sentence laid out
+/// word by word, say), use a baseline anchor: it places text by the font's metrics, not by the
+/// shape of its letters, so words with descenders ("say") and without ("will") put at the same
+/// `y` share a baseline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAnchor {
+    /// The centre of the ink's bounding box, on both axes.
+    #[default]
+    Center,
+    /// The first line's baseline, centred horizontally on the block's advance width.
+    Baseline,
+    /// The start of the first line's baseline: the pen position where the text begins.
+    BaselineLeft,
+}
+
 /// A TrueType / OpenType font, cheap to clone.
 #[derive(Clone)]
 pub struct Font {
@@ -65,6 +83,18 @@ impl Font {
     /// the origin. `line_spacing` scales the font's natural line height (1.0 = normal);
     /// `tracking` is extra space after every glyph, in ems (0.0 = the font's own spacing).
     pub fn layout(&self, text: &str, align: Align, line_spacing: f32, tracking: f32) -> GlyphRun {
+        self.layout_anchored(text, align, line_spacing, tracking, TextAnchor::Center)
+    }
+
+    /// [`layout`](Self::layout) with the origin at `anchor` instead of the ink's centre.
+    pub fn layout_anchored(
+        &self,
+        text: &str,
+        align: Align,
+        line_spacing: f32,
+        tracking: f32,
+        anchor: TextAnchor,
+    ) -> GlyphRun {
         let face = Face::parse(&self.data, 0).expect("validated on construction");
         let upem = face.units_per_em() as f32;
         let line_height =
@@ -108,7 +138,38 @@ impl Font {
                 x += advance(ch);
             }
         }
-        GlyphRun::centered(glyphs)
+        // Glyphs so far have the first line's baseline on y = 0 and the block's left pen
+        // position on x = 0. The trailing tracking after the last letter doesn't show.
+        let block = (widest - tracking).max(0.0);
+        match anchor {
+            TextAnchor::Center => GlyphRun::centered(glyphs),
+            TextAnchor::Baseline => GlyphRun::placed(glyphs).translated(-block / 2.0, 0.0),
+            TextAnchor::BaselineLeft => GlyphRun::placed(glyphs),
+        }
+    }
+
+    /// Advance width of `text` in ems: how far the pen moves to write it, with `tracking`
+    /// between letters but not after the last one. For several lines, the widest. Multiply by
+    /// the font size to get world units, e.g. to lay out words side by side with
+    /// [`TextAnchor::BaselineLeft`].
+    pub fn advance_width(&self, text: &str, tracking: f32) -> f32 {
+        let face = Face::parse(&self.data, 0).expect("validated on construction");
+        let upem = face.units_per_em() as f32;
+        text.split('\n')
+            .map(|line| {
+                let n = line.chars().count() as f32;
+                let w: f32 = line
+                    .chars()
+                    .map(|ch| {
+                        face.glyph_index(ch)
+                            .and_then(|g| face.glyph_hor_advance(g))
+                            .unwrap_or(0) as f32
+                            / upem
+                    })
+                    .sum();
+                (w + tracking * (n - 1.0)).max(0.0)
+            })
+            .fold(0.0, f32::max)
     }
 }
 
@@ -232,6 +293,71 @@ mod tests {
         let lo = run.glyphs.iter().filter_map(|g| g.bounds()).map(|b| b.0[0]).fold(f32::MAX, f32::min);
         let hi = run.glyphs.iter().filter_map(|g| g.bounds()).map(|b| b.1[0]).fold(f32::MIN, f32::max);
         assert!((lo + hi).abs() < 1e-3, "centred even with trailing tracking");
+    }
+
+    /// Bottom of glyph `i`'s ink, in ems.
+    fn bottom(run: &GlyphRun, i: usize) -> f32 {
+        run.glyphs[i].bounds().unwrap().0[1]
+    }
+
+    #[test]
+    fn baseline_anchor_lines_up_words_with_and_without_descenders() {
+        let lay = |w: &str, anchor| font().layout_anchored(w, Align::Center, 1.0, 0.06, anchor);
+        // First letters: "w", "h", "s" and "y" sit on the baseline except "y", so compare
+        // "w", "h", "s" and the "o" of "you".
+        let feet = |anchor| {
+            [
+                bottom(&lay("will", anchor), 0),
+                bottom(&lay("harm", anchor), 0),
+                bottom(&lay("say", anchor), 0),
+                bottom(&lay("you", anchor), 1),
+            ]
+        };
+        let spread = |f: [f32; 4]| {
+            f.iter().copied().fold(f32::MIN, f32::max) - f.iter().copied().fold(f32::MAX, f32::min)
+        };
+        // Centred on the ink, the descenders of "say" / "you" lift those words off the line.
+        assert!(
+            spread(feet(TextAnchor::Center)) > 0.1,
+            "{:?}",
+            feet(TextAnchor::Center)
+        );
+        // On the baseline, every word's feet are at y = 0 (give or take the font's overshoot).
+        for anchor in [TextAnchor::Baseline, TextAnchor::BaselineLeft] {
+            let f = feet(anchor);
+            assert!(spread(f) < 0.03, "{anchor:?}: {f:?}");
+            assert!(f.iter().all(|y| y.abs() < 0.03), "{anchor:?}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn baseline_anchors_differ_only_horizontally_by_half_the_advance() {
+        let f = font();
+        let lay = |anchor| f.layout_anchored("hello\nyou", Align::Center, 1.0, 0.06, anchor);
+        let (left, mid) = (lay(TextAnchor::BaselineLeft), lay(TextAnchor::Baseline));
+        let half = f.advance_width("hello\nyou", 0.06) / 2.0;
+        for (a, b) in left.glyphs.iter().zip(&mid.glyphs) {
+            let (a, b) = (a.bounds().unwrap(), b.bounds().unwrap());
+            assert!((a.0[0] - half - b.0[0]).abs() < 1e-4);
+            assert!((a.0[1] - b.0[1]).abs() < 1e-4);
+        }
+        // BaselineLeft starts at the pen position: the ink begins just right of x = 0.
+        let x0 = left.bounds().unwrap().0[0];
+        assert!((0.0..0.15).contains(&x0), "{x0}");
+        // The default is unchanged.
+        let a = f.layout("hello", Align::Center, 1.0, 0.06);
+        let b = f.layout_anchored("hello", Align::Center, 1.0, 0.06, TextAnchor::Center);
+        assert_eq!(a.glyphs, b.glyphs);
+    }
+
+    #[test]
+    fn advance_width_counts_tracking_between_letters_only() {
+        let f = font();
+        let plain = f.advance_width("hello", 0.0);
+        assert!(plain > 1.0);
+        assert!((f.advance_width("hello", 0.2) - plain - 4.0 * 0.2).abs() < 1e-4);
+        assert_eq!(f.advance_width("", 0.2), 0.0);
+        assert_eq!(f.advance_width("hi\nhello", 0.0), plain);
     }
 
     #[test]

@@ -158,6 +158,21 @@ impl Object {
         self
     }
 
+    /// Which point of plain text sits at the object's position. The default centres the ink;
+    /// [`TextAnchor::Baseline`] and [`TextAnchor::BaselineLeft`] put the first line's baseline
+    /// there, so separate words placed at the same `y` line up like a sentence:
+    ///
+    /// ```
+    /// use rough_animations::prelude::*;
+    /// let word = text("say").anchor(TextAnchor::Baseline).at((0, 0, 0));
+    /// ```
+    ///
+    /// No effect on other objects or on LaTeX.
+    pub fn anchor(mut self, anchor: crate::text::TextAnchor) -> Self {
+        self.geometry.set_text_anchor(anchor);
+        self
+    }
+
     /// Give text the lively hand-drawn look: a wobbling outline and fill that are written with a
     /// pen stroke, redrawn with the stage's `wobble`. It is lovely on a big title and harder to
     /// read at small sizes, so text is crisp and steady unless you ask. No effect on other
